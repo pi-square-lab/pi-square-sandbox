@@ -1,0 +1,22 @@
+pi-square-sandbox (modified Windows sandbox, local QA)
+Based on Tengen Sandbox, revision 95b234401387c0246bad5ec774551ef83c46cb9f.
+Changes: separate product and system identities, state and account admission,
+Windows command handling, restricted command tests, and local packaging.
+
+Tengen Sandbox
+Copyright 2026 Tengen Agent Contributors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+================================================================================
+THIRD-PARTY SOFTWARE
+================================================================================
+
+OpenAI Codex (`codex-rs/windows-sandbox-rs` and supporting crates)
+Copyright (c) OpenAI
+Source: https://github.com/openai/codex
+License: Apache-2.0
