@@ -1,6 +1,6 @@
 # pi-square-sandbox
 
-Windows x64 命令沙盒，**G0，仅本地 QA，不发布**。不是 Windows Sandbox 虚拟机，不能隔离系统安装、HKCU 或 Windows Installer。不要把本目录加入 PATH 或替换日常产品程序。
+Windows x64 命令沙盒，**G0，仅限 QA，不发布**。不是 Windows Sandbox 虚拟机，不能隔离系统安装、HKCU 或 Windows Installer。不要把本目录加入 PATH 或替换日常产品程序。
 
 ## 来源与修改
 
@@ -12,21 +12,34 @@ Windows x64 命令沙盒，**G0，仅本地 QA，不发布**。不是 Windows Sa
 
 ## 本地 QA
 
-使用全新、普通权限的 Windows x64 构建用户，Rust MSVC（本次 1.99.1）、Windows SDK、Git 和 PowerShell 7。使用独立临时目录及 Cargo 缓存，`cargo fetch` 只访问公开锁定依赖。不运行上游历史烟测脚本，不运行需管理员权限的测试。默认要求干净的独立 Git 工作树。仅本地验收允许显式 `-Staged`，要求所有变更都已暂存且无额外未跟踪文件，清单记录 `sourceTree` 与 `commit: null`。
+使用全新、普通权限的 Windows x64 构建用户，Rust 1.99.1 MSVC、Windows SDK、Git 和 PowerShell 7。使用独立临时目录及空白 Cargo 缓存，`cargo fetch` 只访问公开锁定依赖。不要指定 `CARGO_BUILD_TARGET`、自定义 Runner 或跨目标构建。默认要求干净的独立 Git 工作树。仅本地诊断允许显式 `-Staged`，要求所有变更都已暂存且无额外未跟踪文件，清单记录 `sourceTree` 与 `commit: null`；该包不得进入跨仓构建。
 
 ```powershell
+pwsh -NoProfile -File scripts/qa.test.ps1
+if ($LASTEXITCODE) { throw '脚本合同检查失败' }
 cargo fetch --locked --target x86_64-pc-windows-msvc
 if ($LASTEXITCODE) { throw '依赖准备失败' }
 pwsh -NoProfile -File scripts/qa.ps1
 ```
 
-脚本使用离线锁定依赖，运行定向 Rust 合同、Release CLI、PE 清单、非提权受限令牌与子树超时测试。输出 `target/qa-<源码树前12位>/`，不覆盖已有目录。归档含三程序、清单与许可证。外部摘要只识别同一次本地构建，不是独立批准、代码签名或生产信任根。仅可在另行批准后进入客户端候选验证。
+第一步只检查脚本合同和临时 ZIP 格式，不编译或执行原生程序。`scripts/qa.ps1` 使用离线锁定依赖，运行定向 Rust 合同、Release CLI、PE 清单、非提权受限令牌与子树超时测试。测试前后核对同一批 x64 PE、系统 `NotSigned` 状态和摘要，复制后运行被动探针，封装前后复核源码身份。输出 `target/qa-<源码树前12位>/pi-square-windows-sandbox-x86_64-pc-windows-msvc-qa.zip` 和相邻的 `.sha256`，不覆盖已有目录。失败时保留诊断材料，`.partial` 不可交付；复测请使用新的独立工作区。
+
+ZIP 仅包含三程序、`manifest.json`、`LICENSE`、`NOTICE`、`README.md`。清单版本 `schemaVersion=2`，记录仓库、crate 版本、提交、树、目标、编译器、逐件长度和 SHA-256。`verification` 的 `contracts`、`release`、`passive` 均须为 `passed`；`fullSandbox` 固定为 `not_run` 并写明 `reason`。摘要只识别同一次构建，不是独立批准、代码签名或生产信任根。客户端须另行核准来源、提交和摘要。
 
 ```powershell
 .\target\release\pi-square-windows-sandbox-host.exe --capabilities --json
 ```
 
 这是**被动声明**，不是八项能力实测。`unelevated` 是受限令牌路径，不保证显式读根或系统网络隔离。需要这些能力时必须拒绝降级。`auto` 在传入显式根、临时根、禁网等要求时会选择完整后端，可能触发系统初始化。**不要在宿主机直接运行完整后端。**
+
+## GitHub Actions（默认不调度）
+
+仅在确认组织策略、公开制品范围和零费用条件后，才可由维护者将仓库变量 `PI_SQUARE_SANDBOX_QA_ENABLED` 设为 `true`。未设时两项作业均跳过。工作流仅申请 `contents: read`，不保留检出凭据，无签发、Tag、Release 或更新渠道。使用临时目录准备固定的 Rust 1.99.1 MSVC 与 Cargo 缓存。
+
+- [sandbox-check](.github/workflows/sandbox-check.yml)：PR 和 `main` 推送。运行脚本合同及 `scripts/qa.ps1 -Mode Check`，仅普通权限执行定向库测试；不封装、不上传。
+- [sandbox-build](.github/workflows/sandbox-build.yml)：仅手动选择 `main`，输入 `commit` 为经审核的当前完整小写 SHA。比对仓库、事件、分支、运行 SHA 和检出提交后走 `scripts/qa.ps1 -Mode CiBuild`。验证全部通过才上传 `sandbox-qa-<完整提交>`，只含上述一个 ZIP，保留 3 天。不上传旁置摘要、缓存或原始日志。客户端须固定成功运行 ID、制品 ID、提交、传输归档与内层 ZIP 各自的摘要，不按最新运行选取。
+
+Windows Runner 先记录当前权限。提权时仅执行脚本合同、原生编译和静态检查，不执行原生测试或被动探针，日志明确 `not_run`，不输出候选路径，不上传 Artifact。**诊断成功不代表可用制品**；没有已验证的非提权 Runner 时请使用本地普通用户流程。不要为此调整宿主权限或创建系统账户。
 
 ## 仍需隔离客体验收
 
