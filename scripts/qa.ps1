@@ -22,6 +22,7 @@ try {
     if ($LASTEXITCODE) { throw '无法读取锁定依赖元数据。' }
     $crate = @((ConvertFrom-Json $metadata).packages | Where-Object name -CEQ 'codex-windows-sandbox')
     if ($crate.Count -ne 1 -or $crate[0].version -cnotmatch '^\d+\.\d+\.\d+$') { throw '无法确认沙盒版本。' }
+    if ($Mode -eq 'CiBuild') { Assert-QaDispatch $source.commit $crate[0].version }
     $target = Join-Path $PWD 'target'
     if ((Test-Path -LiteralPath $target) -and (Get-Item -LiteralPath $target).LinkType) { throw '目标目录不得为链接。' }
     $out = Join-Path $target ('qa-' + $source.sourceTree.Substring(0,12))
@@ -60,29 +61,34 @@ try {
     if ($elevated) {
         Assert-QaSource $source (Get-QaSource)
         Write-Host 'G0: x64 PE checked; contracts=not_run; release=not_run; passive=not_run; diagnostic only'
-        return
+        if ($env:GITHUB_EVENT_NAME -cne 'push') { return }
+        $null = New-Item -ItemType Directory -Path $out
+        $pending = Write-QaDiagnostic $releaseDir $source $crate[0].version $compiler[0] $entries $out
+        $outputName = 'diagnostic'
+    } else {
+        Invoke-QaTests ($release + @('--','--test-threads=1')) 3 6
+        Assert-QaCopies $releaseDir $entries -CargoOutput
+        $verification.release = 'passed'
+        Assert-QaSource $source (Get-QaSource -Staged:$Staged)
+        $null = New-Item -ItemType Directory -Path $out
+        $stage = (New-Item -ItemType Directory -Path (Join-Path $out 'stage')).FullName
+        foreach ($name in $qaNames) { [IO.File]::Copy((Join-Path $releaseDir $name), (Join-Path $stage $name), $false) }
+        Assert-QaCopies $stage $entries
+        $json = & (Join-Path $stage $qaNames[0]) --capabilities --json
+        if ($LASTEXITCODE) { throw '被动探针失败。' }
+        $caps = $json | ConvertFrom-Json
+        Assert-QaCapabilities $caps
+        $verification.passive = 'passed'
+        $pending = Write-QaArchive $stage $source $crate[0].version $compiler[0] $entries $caps $verification
+        $outputName = 'archive'
     }
-    Invoke-QaTests ($release + @('--','--test-threads=1')) 3 6
-    Assert-QaCopies $releaseDir $entries -CargoOutput
-    $verification.release = 'passed'
-    Assert-QaSource $source (Get-QaSource -Staged:$Staged)
-    $null = New-Item -ItemType Directory -Path $out
-    $stage = (New-Item -ItemType Directory -Path (Join-Path $out 'stage')).FullName
-    foreach ($name in $qaNames) { [IO.File]::Copy((Join-Path $releaseDir $name), (Join-Path $stage $name), $false) }
-    Assert-QaCopies $stage $entries
-    $json = & (Join-Path $stage $qaNames[0]) --capabilities --json
-    if ($LASTEXITCODE) { throw '被动探针失败。' }
-    $caps = $json | ConvertFrom-Json
-    Assert-QaCapabilities $caps
-    $verification.passive = 'passed'
-    $pending = Write-QaArchive $stage $source $crate[0].version $compiler[0] $entries $caps $verification
     Assert-QaSource $source (Get-QaSource -Staged:$Staged)
     $digest = (Get-FileHash -LiteralPath $pending -Algorithm SHA256).Hash.ToLowerInvariant()
     $zip = Join-Path $out ([IO.Path]::GetFileNameWithoutExtension($pending))
     "$digest  $([IO.Path]::GetFileName($zip))" | Set-Content -LiteralPath "$zip.sha256" -Encoding ascii
     [IO.File]::Move($pending, $zip)
     Write-Host "G0: $zip SHA256=$digest"
-    if ($Mode -eq 'CiBuild') { "archive=$zip" >> $env:GITHUB_OUTPUT }
+    if ($Mode -eq 'CiBuild') { "$outputName=$zip" >> $env:GITHUB_OUTPUT }
 } finally {
     Pop-Location
 }

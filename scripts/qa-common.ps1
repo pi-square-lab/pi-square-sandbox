@@ -26,11 +26,21 @@ function Assert-QaSource($Before, $After) {
     }
 }
 
-function Assert-QaDispatch($Commit) {
-    if ($env:GITHUB_REPOSITORY -cne $qaRepository -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
-        $env:GITHUB_REF -cne 'refs/heads/main' -or $Commit -cnotmatch '^[a-f0-9]{40}$' -or
-        $env:GITHUB_SHA -cne $Commit -or $env:QA_COMMIT -cne $Commit) {
-        throw '手动构建要求独立仓 main、指定完整提交和检出提交一致。'
+function Assert-QaDispatch($Commit, [string]$Version) {
+    if ($env:GITHUB_REPOSITORY -cne $qaRepository -or $Commit -cnotmatch '^[a-f0-9]{40}$' -or $env:GITHUB_SHA -cne $Commit) {
+        throw '构建仓库、事件提交和检出提交必须一致。'
+    }
+    if ($env:GITHUB_EVENT_NAME -ceq 'workflow_dispatch') {
+        if ($env:GITHUB_REF -cne 'refs/heads/main' -or $env:QA_COMMIT -cne $Commit) {
+            throw '手动构建要求独立仓 main、指定完整提交和检出提交一致。'
+        }
+        return
+    }
+    if ($env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_REF -cnotmatch '^refs/tags/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+        throw '自动构建只接受 vX.Y.Z 版本标签。'
+    }
+    if ($Version -and $env:GITHUB_REF -cne "refs/tags/v$Version") {
+        throw '标签版本与沙盒 crate 版本不一致。'
     }
 }
 
@@ -95,12 +105,30 @@ function Write-QaArchive($Stage, $Source, $Version, $Compiler, $Entries, $Caps, 
         verification=$Verification
     }
     $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $Stage 'manifest.json') -Encoding utf8NoBOM
-    $zip = Join-Path (Split-Path $Stage -Parent) "pi-square-windows-sandbox-$qaTarget-qa.zip.partial"
+    return Write-SandboxZip $Stage 'manifest.json' (Join-Path (Split-Path $Stage -Parent) "pi-square-windows-sandbox-$qaTarget-qa.zip.partial")
+}
+
+# 诊断包不带 QA 清单和能力声明，名称与输出通道均不同，客户端不能将其视为已验证输入。
+function Write-QaDiagnostic($Directory, $Source, $Version, $Compiler, $Entries, $OutDir) {
+    if ($Entries.Count -ne 3 -or ($Entries.name -join ',') -cne ($qaNames -join ',')) { throw '沙盒三件套不完整。' }
+    $stage = (New-Item -ItemType Directory -Path (Join-Path $OutDir 'diagnostic')).FullName
+    foreach ($name in $qaNames) { [IO.File]::Copy((Join-Path $Directory $name), (Join-Path $stage $name), $false) }
+    Assert-QaCopies $stage $Entries
+    [ordered]@{
+        product='pi-square'; repository=$qaRepository; version=$Version; commit=$Source.commit
+        sourceTree=$Source.sourceTree; target=$qaTarget; rustc=$Compiler; binaries=$Entries
+        qaVerified=$false; signed=$false; nativeTests='not_run'; passive='not_run'; fullSandbox='not_run'
+        reason='托管 Runner 处于提权上下文，仅完成编译和静态检查。禁止用作 QA 候选或正式发行。'
+    } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $stage 'diagnostic.json') -Encoding utf8NoBOM
+    return Write-SandboxZip $stage 'diagnostic.json' (Join-Path $OutDir "pi-square-windows-sandbox-$qaTarget-diagnostic.zip.partial")
+}
+
+function Write-SandboxZip($Stage, [ValidateSet('manifest.json','diagnostic.json')]$Record, $Zip) {
     $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
     try {
         # 只封装明列文件，不收集暂存目录中的其它内容。
-        foreach ($name in $qaNames + @('manifest.json','LICENSE','NOTICE','README.md')) {
-            $path = if ($name -in $qaNames -or $name -eq 'manifest.json') { Join-Path $Stage $name } else { Join-Path $PWD $name }
+        foreach ($name in $qaNames + @($Record,'LICENSE','NOTICE','README.md')) {
+            $path = if ($name -in $qaNames -or $name -eq $Record) { Join-Path $Stage $name } else { Join-Path $PWD $name }
             $file = Get-Item -LiteralPath $path
             if (!$file.Length -or $file.LinkType) { throw "无效的归档输入：$name" }
             $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $path, $name)
